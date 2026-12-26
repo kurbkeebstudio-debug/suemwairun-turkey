@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 export const ADMIN_COOKIE_NAME = "turkey_admin_session";
 
 function getSecret(): string {
-  return process.env.ADMIN_PASSWORD || "turkey-admin-1234";
+  return process.env.ADMIN_PASSWORD || "1234";
 }
 
 export function createAdminToken(): string {
