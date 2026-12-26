@@ -62,6 +62,56 @@ export function getBirdGallery(b: Bird): string[] {
   return list;
 }
 
+export interface BirdAnglePhotos {
+  side: string;
+  front: string;
+  legs: string;
+  extras: string[];
+}
+
+export function getBirdAnglePhotos(b: Bird): BirdAnglePhotos {
+  const gallery = getBirdGallery(b);
+  let side = "";
+  let front = "";
+  let legs = "";
+  const untagged: string[] = [];
+
+  for (const url of gallery) {
+    if (url.endsWith("#side")) {
+      side = url;
+    } else if (url.endsWith("#front")) {
+      front = url;
+    } else if (url.endsWith("#legs")) {
+      legs = url;
+    } else {
+      untagged.push(url);
+    }
+  }
+
+  // Fallback สำหรับรูปเก่าที่ยังไม่ได้ติดแท็กมุม
+  if (!side && untagged.length > 0) side = untagged.shift() || "";
+  if (!front && untagged.length > 0) front = untagged.shift() || "";
+  if (!legs && untagged.length > 0) legs = untagged.shift() || "";
+
+  return { side, front, legs, extras: untagged };
+}
+
+export function stripAngleHash(url: string): string {
+  return (url || "").replace(/#(side|front|legs)$/i, "");
+}
+
+export function buildImagesFromAngles(angles: BirdAnglePhotos): string[] {
+  const out: string[] = [];
+  if (angles.side.trim()) out.push(`${stripAngleHash(angles.side.trim())}#side`);
+  if (angles.front.trim()) out.push(`${stripAngleHash(angles.front.trim())}#front`);
+  if (angles.legs.trim()) out.push(`${stripAngleHash(angles.legs.trim())}#legs`);
+  for (const u of angles.extras) {
+    const clean = stripAngleHash(u.trim());
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
 export const FALLBACK_BIRDS: Bird[] = [
   {
     id: 1,

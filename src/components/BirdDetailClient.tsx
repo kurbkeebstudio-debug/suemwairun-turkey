@@ -1,8 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { Bird, getBirdAverageScore, getBirdGallery } from "@/lib/types";
+import {
+  Bird,
+  getBirdAnglePhotos,
+  getBirdAverageScore,
+  stripAngleHash,
+} from "@/lib/types";
 import { sanitizeForFacebook } from "@/lib/fbSafe";
 
 interface Props {
@@ -10,8 +15,58 @@ interface Props {
   lineUrl: string;
 }
 
+function getYoutubeEmbedUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.hostname.includes("youtu.be")) {
+      const id = u.pathname.replace("/", "");
+      return id ? `https://www.youtube.com/embed/${id}` : null;
+    }
+    if (u.hostname.includes("youtube.com")) {
+      if (u.pathname.startsWith("/shorts/")) {
+        const id = u.pathname.split("/shorts/")[1]?.split("/")[0];
+        return id ? `https://www.youtube.com/embed/${id}` : null;
+      }
+      const v = u.searchParams.get("v");
+      return v ? `https://www.youtube.com/embed/${v}` : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isDirectVideoUrl(url: string): boolean {
+  const clean = url.split("?")[0].toLowerCase();
+  return (
+    clean.endsWith(".mp4") ||
+    clean.endsWith(".webm") ||
+    clean.endsWith(".mov") ||
+    clean.endsWith(".m4v") ||
+    url.includes("/storage/v1/object/public/bird-images/videos/")
+  );
+}
+
 export default function BirdDetailClient({ bird, lineUrl }: Props) {
-  const gallery = getBirdGallery(bird);
+  const angles = useMemo(() => getBirdAnglePhotos(bird), [bird]);
+  const slides = useMemo(() => {
+    const list: Array<{ key: string; label: string; url: string }> = [];
+    if (angles.side)
+      list.push({ key: "side", label: "📷 ด้านข้าง", url: angles.side });
+    if (angles.front)
+      list.push({ key: "front", label: "👁️ หน้าตรง", url: angles.front });
+    if (angles.legs)
+      list.push({ key: "legs", label: "🦵 แข้ง / เท้า", url: angles.legs });
+    angles.extras.forEach((u, idx) => {
+      list.push({
+        key: `extra-${idx}`,
+        label: `🖼️ เพิ่มเติม ${idx + 1}`,
+        url: u,
+      });
+    });
+    return list;
+  }, [angles]);
+
   const [activeIdx, setActiveIdx] = useState(0);
   const avg = getBirdAverageScore(bird);
 
@@ -28,6 +83,9 @@ export default function BirdDetailClient({ bird, lineUrl }: Props) {
     { label: "ประวัติสายเลือด", val: bird.score_bloodline },
     { label: "ความสวยงาม / สีขน", val: bird.score_beauty },
   ];
+
+  const ytEmbed = bird.video_url ? getYoutubeEmbedUrl(bird.video_url) : null;
+  const isDirectVid = bird.video_url ? isDirectVideoUrl(bird.video_url) : false;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,6 +117,8 @@ export default function BirdDetailClient({ bird, lineUrl }: Props) {
     }
   };
 
+  const currentSlide = slides[activeIdx] || slides[0];
+
   return (
     <div className="min-h-screen bg-burgundy text-cream">
       <header className="sticky top-0 z-40 bg-burgundy/95 backdrop-blur border-b border-gold/25">
@@ -72,44 +132,120 @@ export default function BirdDetailClient({ bird, lineUrl }: Props) {
 
       <main className="max-w-5xl mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="lg:col-span-2 space-y-6">
-          {/* Gallery */}
+          {/* Angle Viewer Gallery */}
           <div className="rounded-2xl overflow-hidden bg-maroon border border-gold/25">
-            <div className="aspect-[4/3] bg-black flex items-center justify-center">
-              {gallery[activeIdx] ? (
-                <img
-                  src={gallery[activeIdx]}
-                  alt={bird.name}
-                  className="w-full h-full object-cover"
-                />
+            <div className="aspect-[4/3] bg-black relative flex items-center justify-center">
+              {currentSlide ? (
+                <>
+                  <img
+                    src={stripAngleHash(currentSlide.url)}
+                    alt={`${bird.name} - ${currentSlide.label}`}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                  <span className="absolute top-3 left-3 px-3 py-1 rounded-full bg-burgundy/85 text-gold text-xs font-bold border border-gold/40">
+                    {currentSlide.label}
+                  </span>
+                </>
               ) : (
                 <div className="text-gold/60 text-3xl font-bold">
                   {bird.code}
                 </div>
               )}
             </div>
-            {gallery.length > 1 && (
-              <div className="p-3 flex gap-2 overflow-x-auto bg-maroon">
-                {gallery.map((src, i) => (
-                  <button
-                    key={`${src}-${i}`}
-                    type="button"
-                    onClick={() => setActiveIdx(i)}
-                    className={`shrink-0 w-24 h-16 rounded-lg overflow-hidden border-2 transition ${
-                      i === activeIdx
-                        ? "border-gold"
-                        : "border-transparent opacity-65 hover:opacity-100"
-                    }`}
-                  >
-                    <img
-                      src={src}
-                      alt=""
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-                ))}
+
+            {/* ปุ่มสลับมุมมอง: ด้านข้าง / หน้าตรง / แข้ง-เท้า / เพิ่มเติม */}
+            {slides.length > 0 && (
+              <div className="p-3 bg-maroon border-t border-gold/20 space-y-2.5">
+                <div className="flex flex-wrap gap-2">
+                  {slides.map((s, i) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => setActiveIdx(i)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        i === activeIdx
+                          ? "bg-gold text-burgundy border-gold"
+                          : "bg-burgundy text-cream/85 border-gold/25 hover:border-gold"
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+
+                {slides.length > 1 && (
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {slides.map((s, i) => (
+                      <button
+                        key={`thumb-${s.key}`}
+                        type="button"
+                        onClick={() => setActiveIdx(i)}
+                        className={`shrink-0 w-20 h-14 rounded-lg overflow-hidden border-2 transition ${
+                          i === activeIdx
+                            ? "border-gold"
+                            : "border-transparent opacity-60 hover:opacity-100"
+                        }`}
+                      >
+                        <img
+                          src={stripAngleHash(s.url)}
+                          alt={s.label}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
+
+          {/* Video Section (เล่นวิดีโอได้ทันทีบนหน้าเว็บ!) */}
+          {bird.video_url && (
+            <div className="bg-maroon rounded-2xl p-5 border border-gold/25 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-gold">
+                  🎬 คลิปวิดีโอตัวจริง ({bird.code})
+                </h2>
+                <a
+                  href={bird.video_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-cream/70 hover:text-gold underline"
+                >
+                  เปิดเต็มจอ ↗
+                </a>
+              </div>
+
+              {isDirectVid ? (
+                <video
+                  src={bird.video_url}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full max-h-[460px] rounded-xl bg-black border border-gold/20"
+                />
+              ) : ytEmbed ? (
+                <div className="aspect-video rounded-xl overflow-hidden border border-gold/20 bg-black">
+                  <iframe
+                    src={ytEmbed}
+                    title={`Video ${bird.code}`}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    className="w-full h-full"
+                  />
+                </div>
+              ) : (
+                <a
+                  href={bird.video_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-burgundy border border-gold/40 text-gold text-sm font-semibold hover:bg-gold/10 transition"
+                >
+                  ▶️ กดเปิดชมคลิปวิดีโอ ↗
+                </a>
+              )}
+            </div>
+          )}
 
           {/* Info & 5-axis scores */}
           <div className="bg-maroon rounded-2xl p-6 border border-gold/25 space-y-5">
@@ -200,17 +336,6 @@ export default function BirdDetailClient({ bird, lineUrl }: Props) {
                 </p>
               </div>
             )}
-
-            {bird.video_url && (
-              <a
-                href={bird.video_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-block px-4 py-2 rounded-lg bg-burgundy border border-gold/40 text-gold text-sm font-semibold hover:bg-gold/10 transition"
-              >
-                🎬 ชมคลิปวิดีโอเพิ่มเติม ↗
-              </a>
-            )}
           </div>
         </div>
 
@@ -229,7 +354,10 @@ export default function BirdDetailClient({ bird, lineUrl }: Props) {
               💬 แชทผ่าน LINE OA ทันที
             </a>
 
-            <form onSubmit={handleSubmit} className="space-y-3 pt-2 border-t border-gold/15">
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-3 pt-2 border-t border-gold/15"
+            >
               <input
                 required
                 placeholder="ชื่อของคุณ *"

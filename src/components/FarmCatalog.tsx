@@ -7,6 +7,7 @@ import {
   BirdStatus,
   getBirdAverageScore,
   getBirdGallery,
+  stripAngleHash,
 } from "@/lib/types";
 import { sanitizeForFacebook } from "@/lib/fbSafe";
 
@@ -261,7 +262,7 @@ export default function FarmCatalog({ initialBirds, lineUrl }: Props) {
                 >
                   {gallery[0] ? (
                     <img
-                      src={gallery[0]}
+                      src={stripAngleHash(gallery[0])}
                       alt={bird.name}
                       className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                     />
@@ -291,11 +292,18 @@ export default function FarmCatalog({ initialBirds, lineUrl }: Props) {
                     </div>
                     <div className="text-[10px] text-cream/70">คะแนน</div>
                   </div>
-                  {gallery.length > 1 && (
-                    <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded bg-burgundy/85 text-xs text-cream">
-                      📷 {gallery.length}
-                    </span>
-                  )}
+                  <div className="absolute bottom-3 right-3 flex gap-1.5">
+                    {bird.video_url && (
+                      <span className="px-2 py-0.5 rounded bg-crimson/90 text-xs text-white font-semibold">
+                        🎬 คลิป
+                      </span>
+                    )}
+                    {gallery.length > 1 && (
+                      <span className="px-2 py-0.5 rounded bg-burgundy/85 text-xs text-cream">
+                        📷 {gallery.length} มุม
+                      </span>
+                    )}
+                  </div>
                 </Link>
 
                 <div className="p-5 flex-1 flex flex-col">

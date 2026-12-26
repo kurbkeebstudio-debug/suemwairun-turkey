@@ -6,8 +6,11 @@ import {
   Bird,
   BirdInquiry,
   BirdStatus,
+  buildImagesFromAngles,
+  getBirdAnglePhotos,
   getBirdAverageScore,
   getBirdGallery,
+  stripAngleHash,
 } from "@/lib/types";
 import {
   buildFacebookSafeCaption,
@@ -32,7 +35,10 @@ const EMPTY_FORM = {
   score_stamina: 90,
   score_bloodline: 90,
   score_beauty: 90,
-  images: [] as string[],
+  photo_side: "",
+  photo_front: "",
+  photo_legs: "",
+  photo_extras: [] as string[],
   video_url: "",
   is_active: true,
   sort: 0,
@@ -94,6 +100,7 @@ export default function AdminPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [urlInput, setUrlInput] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -166,34 +173,46 @@ export default function AdminPage() {
     setAuthed(false);
   };
 
-  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const uploadCompressedImages = async (fileList: FileList) => {
+    const origList = Array.from(fileList);
+    const origBytes = origList.reduce((s, f) => s + f.size, 0);
+    const compressed = await Promise.all(
+      origList.map((f) => compressImageFile(f))
+    );
+    const newBytes = compressed.reduce((s, f) => s + f.size, 0);
+
+    const fd = new FormData();
+    compressed.forEach((f) => fd.append("files", f));
+    const res = await fetch("/api/upload", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "อัปโหลดไม่สำเร็จ");
+    return {
+      urls: (data.urls || []) as string[],
+      origMb: (origBytes / 1024 / 1024).toFixed(2),
+      newMb: (newBytes / 1024 / 1024).toFixed(2),
+    };
+  };
+
+  const handleUploadAngle = async (
+    slot: "photo_side" | "photo_front" | "photo_legs" | "photo_extras",
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     setUploading(true);
     setNotice("กำลังบีบอัดเป็น WebP และอัปโหลดรูป...");
     try {
-      const origList = Array.from(files);
-      const origBytes = origList.reduce((s, f) => s + f.size, 0);
-      const compressed = await Promise.all(
-        origList.map((f) => compressImageFile(f))
-      );
-      const newBytes = compressed.reduce((s, f) => s + f.size, 0);
-
-      const fd = new FormData();
-      compressed.forEach((f) => fd.append("files", f));
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "อัปโหลดไม่สำเร็จ");
-      setForm((prev) => ({
-        ...prev,
-        images: [...prev.images, ...(data.urls || [])],
-      }));
+      const { urls, origMb, newMb } = await uploadCompressedImages(files);
+      if (slot === "photo_extras") {
+        setForm((prev) => ({
+          ...prev,
+          photo_extras: [...prev.photo_extras, ...urls],
+        }));
+      } else if (urls[0]) {
+        setForm((prev) => ({ ...prev, [slot]: urls[0] }));
+      }
       setNotice(
-        `อัปโหลดสำเร็จ ${(data.urls || []).length} รูป (บีบอัดจาก ${(
-          origBytes /
-          1024 /
-          1024
-        ).toFixed(2)} MB เหลือ ${(newBytes / 1024 / 1024).toFixed(2)} MB)`
+        `อัปโหลดสำเร็จ ${urls.length} รูป (บีบอัดจาก ${origMb} MB เหลือ ${newMb} MB)`
       );
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "อัปโหลดไม่สำเร็จ");
@@ -203,18 +222,91 @@ export default function AdminPage() {
     }
   };
 
+  const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+      setNotice("❌ ไฟล์วิดีโอใหญ่เกิน 50 MB (แนะนำคลิปสั้น 15–45 วินาที หรือใช้ลิงก์ YouTube)");
+      e.target.value = "";
+      return;
+    }
+    setUploadingVideo(true);
+    setNotice(
+      `กำลังอัปโหลดวิดีโอ (${(file.size / 1024 / 1024).toFixed(1)} MB) ขึ้น Supabase Storage...`
+    );
+    try {
+      const signRes = await fetch("/api/upload-video", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name,
+          contentType: file.type || "video/mp4",
+        }),
+      });
+      const signData = await signRes.json();
+      if (!signRes.ok) throw new Error(signData.error || "สร้างลิงก์อัปโหลดไม่สำเร็จ");
+
+      // อัปโหลดตรงจากเบราว์เซอร์ไปยัง Supabase Signed URL (ไม่ติดลิมิต 4.5 MB ของ Vercel)
+      const putRes = await fetch(signData.signedUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Type": file.type || "video/mp4",
+          "x-upsert": "false",
+        },
+        body: file,
+      });
+      if (!putRes.ok) {
+        const txt = await putRes.text();
+        throw new Error(`อัปโหลดวิดีโอไม่สำเร็จ: ${txt.slice(0, 120)}`);
+      }
+
+      setForm((prev) => ({ ...prev, video_url: signData.publicUrl }));
+      setNotice("✅ อัปโหลดวิดีโอสำเร็จพร้อมเล่นบนหน้าเว็บแล้ว!");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "อัปโหลดวิดีโอไม่สำเร็จ");
+    } finally {
+      setUploadingVideo(false);
+      e.target.value = "";
+    }
+  };
+
   const handleSaveBird = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setNotice("");
     try {
+      const images = buildImagesFromAngles({
+        side: form.photo_side,
+        front: form.photo_front,
+        legs: form.photo_legs,
+        extras: form.photo_extras,
+      });
+      const cover = stripAngleHash(images[0] || "");
       const isEdit = form.id > 0;
       const res = await fetch(isEdit ? `/api/birds/${form.id}` : "/api/birds", {
         method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...form,
-          image: form.images[0] || "",
+          code: form.code,
+          name: form.name,
+          breed: form.breed,
+          bloodline: form.bloodline,
+          weight: form.weight,
+          age: form.age,
+          style: form.style,
+          description: form.description,
+          price: form.price,
+          status: form.status,
+          score_structure: form.score_structure,
+          score_skill: form.score_skill,
+          score_stamina: form.score_stamina,
+          score_bloodline: form.score_bloodline,
+          score_beauty: form.score_beauty,
+          image: cover,
+          images,
+          video_url: form.video_url,
+          is_active: form.is_active,
+          sort: form.sort,
         }),
       });
       const data = await res.json();
@@ -230,6 +322,7 @@ export default function AdminPage() {
   };
 
   const handleEditBird = (b: Bird) => {
+    const angles = getBirdAnglePhotos(b);
     setForm({
       id: b.id,
       code: b.code,
@@ -247,7 +340,10 @@ export default function AdminPage() {
       score_stamina: b.score_stamina,
       score_bloodline: b.score_bloodline,
       score_beauty: b.score_beauty,
-      images: getBirdGallery(b),
+      photo_side: stripAngleHash(angles.side),
+      photo_front: stripAngleHash(angles.front),
+      photo_legs: stripAngleHash(angles.legs),
+      photo_extras: angles.extras.map((u) => stripAngleHash(u)),
       video_url: b.video_url || "",
       is_active: b.is_active,
       sort: b.sort || 0,
@@ -506,15 +602,6 @@ export default function AdminPage() {
                 }
                 className="w-full px-3 py-2 rounded bg-burgundy border border-gold/25 text-xs text-white"
               />
-              <input
-                type="url"
-                placeholder="🎬 ลิงก์คลิปวิดีโอ (YouTube / Google Drive)"
-                value={form.video_url}
-                onChange={(e) =>
-                  setForm({ ...form, video_url: e.target.value })
-                }
-                className="w-full px-3 py-2 rounded bg-burgundy border border-gold/25 text-xs text-white"
-              />
 
               {/* 5 Scores */}
               <div className="grid grid-cols-5 gap-1.5 pt-1">
@@ -545,77 +632,173 @@ export default function AdminPage() {
                 ))}
               </div>
 
-              {/* Multi-image uploader */}
-              <div className="space-y-2 pt-2 border-t border-gold/15">
+              {/* 3 ช่องรูปแยกมุมชัดเจน: ข้าง / หน้า / แข้ง-เท้า + เพิ่มเติม */}
+              <div className="space-y-2.5 pt-2 border-t border-gold/20">
+                <p className="text-xs font-bold text-gold">
+                  📷 รูปภาพแยกมุม (บีบอัด WebP อัตโนมัติ)
+                </p>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["photo_side", "1. ด้านข้าง (ปก)"],
+                      ["photo_front", "2. หน้าตรง"],
+                      ["photo_legs", "3. แข้ง / เท้า"],
+                    ] as const
+                  ).map(([slot, label]) => (
+                    <div
+                      key={slot}
+                      className="bg-burgundy p-2 rounded-lg border border-gold/25 space-y-1.5"
+                    >
+                      <div className="text-[10px] font-bold text-gold text-center">
+                        {label}
+                      </div>
+                      {form[slot] ? (
+                        <div className="relative aspect-square rounded overflow-hidden bg-black">
+                          <img
+                            src={form[slot]}
+                            alt={label}
+                            className="w-full h-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setForm({ ...form, [slot]: "" })}
+                            className="absolute top-0.5 right-0.5 bg-black/80 text-white text-[10px] px-1 rounded"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <label className="flex items-center justify-center aspect-square rounded border border-dashed border-gold/35 text-[10px] text-cream/60 cursor-pointer hover:border-gold text-center px-1">
+                          + เลือกรูป
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={uploading}
+                            onChange={(e) => handleUploadAngle(slot, e)}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Extra images */}
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] text-cream/75">
+                    4. รูปเพิ่มเติม ({form.photo_extras.length} รูป)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={(e) => handleUploadAngle("photo_extras", e)}
+                    disabled={uploading}
+                    className="block w-full text-xs text-cream/75"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      placeholder="หรือวางลิงก์รูปเพิ่มเติม https://..."
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      className="flex-1 px-2.5 py-1.5 rounded bg-burgundy border border-gold/25 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!urlInput.trim()) return;
+                        setForm((prev) => ({
+                          ...prev,
+                          photo_extras: [...prev.photo_extras, urlInput.trim()],
+                        }));
+                        setUrlInput("");
+                      }}
+                      className="px-3 py-1.5 rounded bg-gold/20 text-gold text-xs font-bold"
+                    >
+                      + เพิ่ม
+                    </button>
+                  </div>
+                  {form.photo_extras.length > 0 && (
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {form.photo_extras.map((u, idx) => (
+                        <div
+                          key={`${u}-${idx}`}
+                          className="relative rounded overflow-hidden border border-gold/30 aspect-square bg-burgundy"
+                        >
+                          <img
+                            src={u}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                photo_extras: prev.photo_extras.filter(
+                                  (_, i) => i !== idx
+                                ),
+                              }))
+                            }
+                            className="absolute top-0.5 right-0.5 bg-black/75 text-white text-[10px] px-1 rounded"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* อัปโหลดวิดีโอตรง หรือวางลิงก์ */}
+              <div className="space-y-2 pt-2 border-t border-gold/20">
                 <label className="block text-xs font-bold text-gold">
-                  📷 รูปภาพ (บีบอัด WebP อัตโนมัติ • {form.images.length} รูป)
+                  🎬 แนบวิดีโอตัวจริง (อัปโหลด MP4/MOV ได้สูงสุด 50 MB)
                 </label>
                 <input
                   type="file"
-                  accept="image/*"
-                  multiple
-                  onChange={handleUploadFiles}
-                  disabled={uploading}
+                  accept="video/mp4,video/quicktime,video/webm,video/*"
+                  disabled={uploadingVideo}
+                  onChange={handleUploadVideo}
                   className="block w-full text-xs text-cream/75"
                 />
-                <div className="flex gap-1.5">
-                  <input
-                    placeholder="หรือวางลิงก์รูป https://..."
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    className="flex-1 px-2.5 py-1.5 rounded bg-burgundy border border-gold/25 text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!urlInput.trim()) return;
-                      setForm((prev) => ({
-                        ...prev,
-                        images: [...prev.images, urlInput.trim()],
-                      }));
-                      setUrlInput("");
-                    }}
-                    className="px-3 py-1.5 rounded bg-gold/20 text-gold text-xs font-bold"
-                  >
-                    + เพิ่ม
-                  </button>
-                </div>
-                {form.images.length > 0 && (
-                  <div className="grid grid-cols-3 gap-2">
-                    {form.images.map((u, idx) => (
-                      <div
-                        key={`${u}-${idx}`}
-                        className="relative rounded overflow-hidden border border-gold/30 aspect-video bg-burgundy"
-                      >
-                        <img
-                          src={u}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setForm((prev) => ({
-                              ...prev,
-                              images: prev.images.filter((_, i) => i !== idx),
-                            }))
-                          }
-                          className="absolute top-1 right-1 bg-black/75 text-white text-[10px] px-1.5 rounded"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    ))}
+                <input
+                  type="url"
+                  placeholder="หรือวางลิงก์ YouTube / คลิปวิดีโอ"
+                  value={form.video_url}
+                  onChange={(e) =>
+                    setForm({ ...form, video_url: e.target.value })
+                  }
+                  className="w-full px-3 py-1.5 rounded bg-burgundy border border-gold/25 text-xs text-white"
+                />
+                {form.video_url && (
+                  <div className="flex items-center justify-between text-[11px] text-emerald-300 bg-burgundy/80 px-2.5 py-1.5 rounded border border-emerald-500/30">
+                    <span className="truncate">✅ แนบวิดีโอแล้ว</span>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, video_url: "" })}
+                      className="text-rose-300 ml-2 shrink-0"
+                    >
+                      ลบวิดีโอ
+                    </button>
                   </div>
                 )}
               </div>
 
               <button
                 type="submit"
-                disabled={saving || uploading}
+                disabled={saving || uploading || uploadingVideo}
                 className="w-full py-2.5 rounded-lg bg-gold text-burgundy font-bold text-sm disabled:opacity-50"
               >
-                {saving ? "กำลังบันทึก..." : form.id ? "บันทึกการแก้ไข" : "เพิ่มสายพันธุ์"}
+                {saving
+                  ? "กำลังบันทึก..."
+                  : uploading || uploadingVideo
+                  ? "กำลังอัปโหลดไฟล์..."
+                  : form.id
+                  ? "บันทึกการแก้ไข"
+                  : "เพิ่มสายพันธุ์"}
               </button>
             </form>
 
@@ -632,7 +815,7 @@ export default function AdminPage() {
                     <div className="w-full sm:w-28 h-20 rounded-lg bg-burgundy overflow-hidden shrink-0 flex items-center justify-center text-gold/60 font-bold text-sm">
                       {gal[0] ? (
                         <img
-                          src={gal[0]}
+                          src={stripAngleHash(gal[0])}
                           alt={b.name}
                           className="w-full h-full object-cover"
                         />
@@ -649,6 +832,11 @@ export default function AdminPage() {
                           {b.name}
                         </h3>
                         <span className="text-xs text-gold">★ {avg}/100</span>
+                        {b.video_url && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-crimson text-white">
+                            🎬 มีคลิป
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-cream/70 mt-1">
                         {b.breed} • {b.weight || "-"} •{" "}
@@ -709,7 +897,8 @@ export default function AdminPage() {
                       </span>
                     </div>
                     <p className="text-xs text-cream/75 mt-1">
-                      สนใจ: {inq.bird_code ? `${inq.bird_code} ${inq.bird_name}` : "-"}
+                      สนใจ:{" "}
+                      {inq.bird_code ? `${inq.bird_code} ${inq.bird_name}` : "-"}
                     </p>
                     {inq.message && (
                       <p className="text-xs text-cream/65 mt-1">
@@ -753,7 +942,8 @@ export default function AdminPage() {
             </div>
 
             <p className="text-xs text-emerald-300">
-              ✅ ตัดคำต้องห้าม (ไก่ชน/ขาย/ตี/ยา/ราคาบาท) ออกอัตโนมัติแล้ว ป้องกันการถูกปิดกั้นบน Facebook
+              ✅ ตัดคำต้องห้าม (ไก่ชน/ขาย/ตี/ยา/ราคาบาท) ออกอัตโนมัติแล้ว
+              ป้องกันการถูกปิดกั้นบน Facebook
             </p>
 
             <textarea

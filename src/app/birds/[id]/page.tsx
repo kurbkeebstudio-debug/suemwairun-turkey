@@ -2,7 +2,13 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import BirdDetailClient from "@/components/BirdDetailClient";
 import { getPublicSupabase } from "@/lib/supabase";
-import { Bird, FALLBACK_BIRDS, getBirdAverageScore, getBirdGallery } from "@/lib/types";
+import {
+  Bird,
+  FALLBACK_BIRDS,
+  getBirdAverageScore,
+  getBirdGallery,
+  stripAngleHash,
+} from "@/lib/types";
 import { sanitizeForFacebook } from "@/lib/fbSafe";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +35,8 @@ export async function generateMetadata({
   const bird = idNum ? await loadBird(idNum) : null;
   if (!bird) return { title: "ซุ้มวัยรุ่นตุรกี | แคตตาล็อกสายพันธุ์" };
 
-  const cover = getBirdGallery(bird)[0];
+  const rawCover = getBirdGallery(bird)[0];
+  const cover = rawCover ? stripAngleHash(rawCover) : "";
   const avg = getBirdAverageScore(bird);
   const safeName = sanitizeForFacebook(bird.name);
   const safeBreed = sanitizeForFacebook(bird.breed);
